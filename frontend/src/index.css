@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.fade-in {
+  animation: fade-in 0.6s ease-out;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Helvetica Neue', sans-serif;
+}
+
+.card-glass {
+  @apply bg-[#13181F] border border-slate-800/90 rounded-2xl;
+}
+@media (min-width: 1024px) {
+  .trip-list-scrollbar {
+    scrollbar-color: #475569 transparent;
+    scrollbar-width: thin;
+  }
+  .trip-list-scrollbar::-webkit-scrollbar {
+    width: 8px;
+  }
+  .trip-list-scrollbar::-webkit-scrollbar-track,
+  .trip-list-scrollbar::-webkit-scrollbar-track-piece {
+    background: transparent;
+  }
+  .trip-list-scrollbar::-webkit-scrollbar-thumb {
+    background: #475569;
+    border-radius: 9999px;
+  }
+  .trip-list-fade-top {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
+  }
+  .trip-list-fade-bottom {
+    -webkit-mask-image: linear-gradient(to top, transparent 0, #000 18px);
+    mask-image: linear-gradient(to top, transparent 0, #000 18px);
+  }
+  .trip-list-fade-top.trip-list-fade-bottom {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  }
+}

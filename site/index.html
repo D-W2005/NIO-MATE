@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NIO Mate · 蔚来私有化车联网中心</title>
+    <meta
+      name="description"
+      content="专为蔚来 (NIO) 打造的私有化 TeslaMate 风格车联网数据记录与分析平台，支持飞牛 NAS 一键部署、历史行程逐秒轨迹全同步、Stash 无感续期、100% 严格只读不控车。"
+    />
+    <style>
+      :root {
+        --bg: #0b0e11;
+        --card: #13181f;
+        --card-hover: #18202a;
+        --border: rgba(148, 163, 184, 0.16);
+        --lime: #d4ff00;
+        --sky: #38bdf8;
+        --emerald: #10b981;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html { scroll-behavior: smooth; }
+      body {
+        background: radial-gradient(circle at 50% -10%, rgba(212, 255, 0, 0.12), transparent 45%), var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+      a { color: inherit; text-decoration: none; }
+      .container { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+
+      /* Navbar */
+      header {
+        position: sticky; top: 0; z-index: 50;
+        backdrop-filter: blur(14px);
+        background: rgba(11, 14, 17, 0.8);
+        border-bottom: 1px solid var(--border);
+      }
+      .nav {
+        height: 68px; display: flex; align-items: center; justify-content: space-between;
+      }
+      .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; letter-spacing: -0.02em; }
+      .brand-badge {
+        width: 34px; height: 34px; border-radius: 10px;
+        background: var(--lime); color: #000;
+        display: grid; place-items: center; font-weight: 900; font-size: 16px;
+        box-shadow: 0 0 24px rgba(212, 255, 0, 0.35);
+      }
+      .nav-links { display: flex; align-items: center; gap: 24px; font-size: 14px; color: var(--muted); }
+      .nav-links a:hover { color: var(--text); }
+      .btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+        padding: 10px 18px; border-radius: 12px; font-size: 14px; font-weight: 600;
+        transition: all 0.2s ease; cursor: pointer; border: 1px solid transparent;
+      }
+      .btn-primary {
+        background: var(--lime); color: #000;
+        box-shadow: 0 8px 28px rgba(212, 255, 0, 0.2);
+      }
+      .btn-primary:hover { filter: brightness(0.94); transform: translateY(-1px); }
+      .btn-secondary {
+        background: rgba(255, 255, 255, 0.04); color: var(--text);
+        border-color: var(--border);
+      }
+      .btn-secondary:hover { border-color: var(--lime); color: var(--lime); }
+
+      /* Hero */
+      .hero { padding: 72px 0 48px; text-align: center; }
+      .pill {
+        display: inline-flex; align-items: center; gap: 8px;
+        padding: 6px 14px; border-radius: 999px;
+        background: rgba(212, 255, 0, 0.1); border: 1px solid rgba(212, 255, 0, 0.28);
+        color: var(--lime); font-size: 12px; font-weight: 600; margin-bottom: 22px;
+      }
+      .hero h1 {
+        font-size: clamp(32px, 5vw, 56px); font-weight: 850;
+        line-height: 1.15; letter-spacing: -0.03em; max-width: 820px; margin: 0 auto 18px;
+      }
+      .hero h1 span { color: var(--lime); }
+      .hero p {
+        color: var(--muted); font-size: clamp(15px, 2vw, 18px);
+        max-width: 680px; margin: 0 auto 30px;
+      }
+      .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 48px; }
+      .trust-bar {
+        display: flex; flex-wrap: wrap; justify-content: center; gap: 20px;
+        font-size: 13px; color: var(--muted); margin-bottom: 36px;
+      }
+      .trust-bar span { display: inline-flex; align-items: center; gap: 6px; }
+      .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); }
+
+      /* Showcase Window */
+      .window-frame {
+        border-radius: 20px; overflow: hidden;
+        background: var(--card); border: 1px solid rgba(212, 255, 0, 0.22);
+        box-shadow: 0 30px 90px rgba(0, 0, 0, 0.65), 0 0 60px rgba(212, 255, 0, 0.08);
+      }
+      .window-bar {
+        height: 36px; padding: 0 14px;
+        background: #0e1217; border-bottom: 1px solid var(--border);
+        display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted);
+      }
+      .traffic { display: flex; gap: 7px; }
+      .traffic i { width: 10px; height: 10px; border-radius: 50%; display: block; }
+      .window-frame img { width: 100%; display: block; }
+
+      /* Section */
+      section { padding: 72px 0; }
+      .sec-head { text-align: center; max-width: 680px; margin: 0 auto 44px; }
+      .sec-head h2 { font-size: clamp(24px, 3.2vw, 36px); font-weight: 800; letter-spacing: -0.02em; margin-bottom: 10px; }
+      .sec-head p { color: var(--muted); font-size: 15px; }
+
+      /* Features */
+      .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+      .card {
+        background: var(--card); border: 1px solid var(--border);
+        border-radius: 18px; padding: 24px; transition: border-color 0.2s, transform 0.2s;
+      }
+      .card:hover { border-color: rgba(212, 255, 0, 0.35); transform: translateY(-2px); }
+      .card-icon {
+        width: 40px; height: 40px; border-radius: 12px;
+        background: rgba(212, 255, 0, 0.12); color: var(--lime);
+        display: grid; place-items: center; font-size: 20px; margin-bottom: 14px;
+      }
+      .card h3 { font-size: 17px; font-weight: 700; margin-bottom: 8px; }
+      .card p { font-size: 14px; color: var(--muted); }
+
+      /* Gallery Tabs */
+      .tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-bottom: 24px; }
+      .tab-btn {
+        padding: 9px 18px; border-radius: 12px; font-size: 14px; font-weight: 600;
+        background: var(--card); color: var(--muted); border: 1px solid var(--border);
+        cursor: pointer; transition: all 0.2s;
+      }
+      .tab-btn.active { background: var(--lime); color: #000; border-color: var(--lime); }
+      .shot-caption { text-align: center; margin-top: 14px; font-size: 14px; color: var(--muted); }
+
+      /* Deploy Steps */
+      .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
+      .step-num {
+        display: inline-flex; width: 28px; height: 28px; border-radius: 8px;
+        background: var(--lime); color: #000; font-weight: 800; font-size: 13px;
+        align-items: center; justify-content: center; margin-bottom: 12px;
+      }
+      pre {
+        margin-top: 24px; background: #090c10; border: 1px solid var(--border);
+        border-radius: 14px; padding: 18px; overflow-x: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 13px; color: #e2e8f0;
+      }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--border); padding: 36px 0 48px;
+        color: var(--muted); font-size: 13px;
+      }
+      .foot-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+      @media (max-width: 720px) {
+        .nav-links { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="container nav">
+        <a href="#" class="brand">
+          <span class="brand-badge">N</span>
+          <span>NIO Mate</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#features">核心特性</a>
+          <a href="#screenshots">实机截图</a>
+          <a href="#deploy">飞牛部署</a>
+          <a href="#stream-guide">Stream 抓包教程</a>
+          <a href="#deploy">部署指南</a>
+        </nav>
+        <a class="btn btn-primary" href="#stream-guide">
+          抓包教程 →
+        </a>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <div class="pill">⚡ 蔚来专属 · 飞牛 NAS 私有化部署 · MIT 开源</div>
+          <h1>专为蔚来打造的<br /><span>私有化 TeslaMate</span></h1>
+          <p>
+            单容器部署在你的飞牛 NAS 或任意 Docker 主机上，自动记录每一趟真实轨迹、双续航、四轮胎压胎温、充换电账本与停放掉电，支持一键同步提车至今全部历史行程。
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#features">
+              查看核心特性
+            </a>
+            <a class="btn btn-secondary" href="#deploy">1 分钟飞牛 NAS 部署指南</a>
+          </div>
+          <div class="trust-bar">
+            <span><i class="dot"></i> 100% 严格只读 · 零控车零写入</span>
+            <span><i class="dot"></i> 数据 100% 留存本地 SQLite</span>
+            <span><i class="dot"></i> 支持 iOS Stash 无感自动续期</span>
+            <span><i class="dot"></i> 高德底图 GCJ-02 零偏移</span>
+          </div>
+
+          <div class="window-frame">
+            <div class="window-bar">
+              <div class="traffic">
+                <i style="background:#ef4444"></i>
+                <i style="background:#f59e0b"></i>
+                <i style="background:#10b981"></i>
+              </div>
+              <span>NIO Mate · 车况总览（实机运行截图）</span>
+              <span>NIO Mate</span>
+            </div>
+            <img src="screenshots/dashboard.jpg" alt="NIO Mate 车况总览实机截图" />
+          </div>
+        </div>
+      </section>
+
+      <section id="features">
+        <div class="container">
+          <div class="sec-head">
+            <h2>为蔚来车主量身定制的六大能力</h2>
+            <p>不仅致敬 TeslaMate，更针对蔚来的换电生态与国内高德地图做了深度原生适配。</p>
+          </div>
+          <div class="grid-3">
+            <div class="card">
+              <div class="card-icon">🔋</div>
+              <h3>双电池自动识别与全维度车况</h3>
+              <p>支持 75 kWh 与 100 kWh 三元锂版本自动识别（100 kWh 已用 ES8 实测验证），同屏展示 CLTC + 动态双续航、行车功率拟合、四轮胎压/胎温（含休眠保持与哨兵值清洗）、门窗守卫与固件版本。</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">🗺️</div>
+              <h3>提车至今历史行程一键全同步</h3>
+              <p>自动按月拉取全部历史行程，完整还原 1 秒 1 帧级高德真实轨迹、车端原生车速曲线、SOC 变化、驱动/动能回收/空调能耗拆解与官方驾驶评价。</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">⚡</div>
+              <h3>官方充电订单批量导入 & 换电账本</h3>
+              <p>支持批量导入与 Stash 自动同步官方充电订单，精准拆解电费与服务费；同时自动识别快充、家充与蔚来换电，结合地理围栏电价精准核算每度电成本。</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">📊</div>
+              <h3>能耗分布与停放掉电追踪</h3>
+              <p>近 30 日里程与电耗柱状图、不同温度与车速区间的百公里电耗对比，持续追踪停放吸血鬼掉电率，用车成本一目了然。</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">✨</div>
+              <h3>Stash 无感续期 & 一键导入</h3>
+              <p>提供 iOS Stash 单域名只读覆写链接，打开 App 自动无感同步 Token 与充电订单；也支持直接粘贴 Stream 抓包全文一键识别并自动推导历史行程接口。</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">🔒</div>
+              <h3>访问令牌闸门 + 代码级只读硬锁</h3>
+              <p>内置访问令牌保护（失败关闭、支持随时轮换）与只读白名单/控车黑名单，强制仅允许 GET 状态与行程查询，绝不触碰任何控车指令；支持 Bark / 微信推送。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="screenshots">
+        <div class="container">
+          <div class="sec-head">
+            <h2>实机运行界面一览</h2>
+            <p>所有图片均为飞牛 NAS 真实接入蔚来车辆后的实机截图，暗夜炭黑配霓虹青柠绿，电脑与手机端自适应。</p>
+          </div>
+
+          <div class="tabs">
+            <button class="tab-btn active" onclick="showShot('dashboard', this)">车况总览</button>
+            <button class="tab-btn" onclick="showShot('trips', this)">行程轨迹与能耗拆解</button>
+            <button class="tab-btn" onclick="showShot('analytics', this)">能耗与掉电分析</button>
+            <button class="tab-btn" onclick="showShot('settings', this)">极简连接设置</button>
+          </div>
+
+          <div class="window-frame">
+            <div class="window-bar">
+              <div class="traffic">
+                <i style="background:#ef4444"></i>
+                <i style="background:#f59e0b"></i>
+                <i style="background:#10b981"></i>
+              </div>
+              <span id="shot-title">NIO Mate · 车况总览</span>
+              <span>100% 实机截图</span>
+            </div>
+            <img id="shot-img" src="screenshots/dashboard.jpg" alt="NIO Mate 实机截图" />
+          </div>
+          <p id="shot-caption" class="shot-caption">
+            SOC 电量进度环、CLTC + 动态双续航、四轮胎压与胎温、门窗守卫状态及高德实时定位。
+          </p>
+        </div>
+      </section>
+
+      <section id="deploy">
+        <div class="container">
+          <div class="sec-head">
+            <h2>3 步部署到你的飞牛 NAS（fnOS）</h2>
+            <p>FastAPI + SQLite (WAL) + React 单容器设计，内存占用仅约 80 MB，无需额外部署数据库。</p>
+          </div>
+          <div class="steps">
+            <div class="card">
+              <div class="step-num">1</div>
+              <h3>新建飞牛 Compose 项目</h3>
+              <p>打开飞牛 <strong>Docker → Compose → 新增项目</strong>，项目名填 <code>niomate</code>，路径选本仓库所在目录（如 <code>/vol1/1000/docker/niomate</code>）。</p>
+            </div>
+            <div class="card">
+              <div class="step-num">2</div>
+              <h3>粘贴配置一键拉起（本地构建）</h3>
+              <p>选择「创建 docker-compose.yml」，粘贴下方配置并点击启动。镜像从本地 Dockerfile 构建，支持 <strong>amd64 / arm64</strong> 双架构。</p>
+            </div>
+            <div class="card">
+              <div class="step-num">3</div>
+              <h3>极简绑定爱车</h3>
+              <p>访问 <code>http://飞牛IP:8090</code>，输入 <code>./data/access_token.txt</code> 中的访问令牌，粘贴 Stream 抓包全文或导入 Stash 覆写链接即可！</p>
+            </div>
+          </div>
+
+          <pre><code>services:
+  niomate:
+    image: niomate:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: niomate
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      - TZ=Asia/Shanghai
+      - NIOMATE_DATA_DIR=/app/data
+      - NIOMATE_ADAPTER=nio_app
+      - NIOMATE_VEHICLE_NAME=我的蔚来
+      - NIOMATE_BATTERY_PACK=100
+      - NIOMATE_BATTERY_KWH=100
+      - NIOMATE_CLTC_RANGE_KM=635
+      - NIOMATE_ACCESS_TOKEN=${NIOMATE_ACCESS_TOKEN:-}
+    volumes:
+      - ./data:/app/data</code></pre>
+        </div>
+      </section>
+
+      <section id="stream-guide">
+        <div class="container">
+          <div class="sec-head">
+            <h2>保姆级 iPhone Stream 抓包教程（2 分钟搞定）</h2>
+            <p>只需抓取 1 条实时车况请求，整段粘贴进 NIO Mate 系统设置即可自动识别并同步全部历史行程，抓完即可关闭 Stream。</p>
+          </div>
+
+          <div class="grid-3">
+            <div class="card">
+              <div class="step-num">1</div>
+              <h3>安装并信任 Stream 证书</h3>
+              <p>
+                在 App Store 搜索下载免费工具 <strong>Stream</strong>（图标为紫色浪花）。打开后点击「HTTPS 抓包」→ 安装 CA 证书，随后到 iPhone <strong>设置 → 通用 → VPN与设备管理</strong> 安装描述文件，再到 <strong>设置 → 通用 → 关于本机 → 证书信任设置</strong> 开启对 Stream 证书的完全信任。
+              </p>
+            </div>
+            <div class="card">
+              <div class="step-num">2</div>
+              <h3>开始抓包并刷新爱车页</h3>
+              <p>
+                回到 Stream 点击 <strong>「开始抓包」</strong>（顶部出现 VPN 标志），然后切到 <strong>蔚来 App</strong>，进入「爱车」首页<strong>下拉刷新一次</strong>，等电量与续航数字刷新完成后，切回 Stream 点击 <strong>「停止抓包」</strong>。
+              </p>
+            </div>
+            <div class="card">
+              <div class="step-num">3</div>
+              <h3>找到 /status 请求并整段复制</h3>
+              <p>
+                进入 Stream <strong>抓包历史 → 按域名过滤</strong>，点开 <code>icar.nio.com</code>，找到路径包含 <code>/api/2/rvs/vehicle/.../status</code> 且状态码为 <code>200</code> 的那条记录，点右上角分享/导出或「请求」页复制整段抓包文本。
+              </p>
+            </div>
+            <div class="card">
+              <div class="step-num">4</div>
+              <h3>一键粘贴到 NIO Mate</h3>
+              <p>
+                打开飞牛上的 <strong>NIO Mate → 系统设置</strong>，将整段抓包文本直接粘贴进「方式一：一键粘贴抓包文本」输入框，点击 <strong>「一键识别并连接」</strong>，系统会自动提取 Token、验证连通并自动推导历史行程接口。
+              </p>
+            </div>
+            <div class="card">
+              <div class="step-num">5</div>
+              <h3>一键拉取全部历史行程</h3>
+              <p>
+                连接成功后，切换到左侧 <strong>「行程轨迹」</strong> 页面，点击右上角 <strong>「一键同步全部历史行程」</strong>，提车至今的所有行程轨迹、速度曲线与官方能耗拆解会自动按月拉回你的飞牛 NAS！
+              </p>
+            </div>
+            <div class="card" style="border-color: rgba(212, 255, 0, 0.3);">
+              <div class="step-num" style="background: #10b981; color: #000;">★</div>
+              <h3>进阶：Stash 用户免重复抓包</h3>
+              <p>
+                如果你手机日常使用 <strong>Stash</strong>，在「系统设置」复制「方式二」的 <code>.stoverride</code> 覆写链接导入 Stash，以后每次打开蔚来 App 都会自动无感续期 Token，彻底告别手动抓包！
+              </p>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top: 20px; background: rgba(16, 185, 129, 0.06); border-color: rgba(16, 185, 129, 0.25);">
+            <h3 style="color: #34d399; margin-bottom: 6px;">🛡️ 隐私与避坑提醒</h3>
+            <p style="font-size: 13px; color: #cbd5e1;">
+              1. 抓包文本中的 <code>Authorization: Bearer ...</code> 相当于你账号的临时登录凭证，<strong>请勿发到公开群聊或截图外泄</strong>，仅粘贴到你自己飞牛 NAS 的本地网页中。<br />
+              2. 若抓包后页面显示空白或无法打开网页，请检查是否完成了第 1 步中的「关于本机 → 证书信任设置」开关；抓完后记得停止 Stream 抓包。<br />
+              3. Token 失效时（通常数周后），重新重复第 2~4 步粘贴一次即可无缝恢复，已同步的历史行程数据会永久保留在本地 <code>data/niomate.db</code> 中。
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container foot-row">
+        <div>
+          <strong>NIO Mate</strong> · 蔚来私有化车联网中心
+        </div>
+        <div>
+          Copyright © 2026 · MIT License
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const SHOTS = {
+        dashboard: {
+          src: 'screenshots/dashboard.jpg',
+          title: 'NIO Mate · 车况总览',
+          caption: 'SOC 电量进度环、CLTC + 动态双续航、四轮胎压与胎温、门窗守卫状态及高德实时定位。',
+        },
+        trips: {
+          src: 'screenshots/trips.jpg',
+          title: 'NIO Mate · 行程轨迹与能耗拆解',
+          caption: '一键同步提车至今全部历史行程，支持高德逐秒真实轨迹回放、速度/SOC 曲线与驱动/动能回收占比拆解。',
+        },
+        analytics: {
+          src: 'screenshots/analytics.jpg',
+          title: 'NIO Mate · 能耗与停放掉电分析',
+          caption: '按日统计行驶里程，对比不同车速与温度区间的百公里电耗，持续追踪停放吸血鬼掉电。',
+        },
+        settings: {
+          src: 'screenshots/settings.jpg',
+          title: 'NIO Mate · 极简连接与推送设置',
+          caption: '隐藏复杂底层参数，提供一键粘贴抓包自动识别与 iOS Stash 无感自动续期覆写，支持 Bark / 微信推送。',
+        },
+      };
+      function showShot(key, btn) {
+        const item = SHOTS[key];
+        document.getElementById('shot-img').src = item.src;
+        document.getElementById('shot-title').textContent = item.title;
+        document.getElementById('shot-caption').textContent = item.caption;
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,480 @@
+import asyncio
+import logging
+from datetime import datetime
+from typing import Any, Optional
+
+from backend.adapters.charge_capture import estimate_battery_capacity_from_trip
+from backend.adapters.nio_app import NioAppAdapter, NioTokenExpiredError
+from backend.adapters.http_generic import GenericHTTPAdapter
+from backend.adapters.simulator import NioSimulatorAdapter
+from backend.adapters.webhook import WebhookAdapter
+from backend.db import get_db, get_setting, set_setting
+from backend.engine.state_machine import VehicleStateMachine
+from backend.models import VehicleTelemetry
+from backend.services.battery_profile import apply_pack, detect_pack
+from backend.services.notifier import send_notification
+
+logger = logging.getLogger(__name__)
+
+
+class CollectorService:
+    """自适应后台采集调度器：负责按车态动态调整轮询频率、同步官方行程、Token 过期告警"""
+
+    def __init__(self) -> None:
+        self.state_machine = VehicleStateMachine()
+        self.simulator = NioSimulatorAdapter()
+        self.webhook = WebhookAdapter()
+        self._task: Optional[asyncio.Task] = None
+        self._running = False
+        self.last_poll_at: Optional[str] = None
+        self.last_error: Optional[str] = None
+        self.last_state: str = "parked"
+        self.basic_stats: dict[str, Any] = {}
+        self._last_token_alert_at: Optional[datetime] = None
+        self.history_sync_state: dict[str, Any] = {
+            "running": False,
+            "months_scanned": 0,
+            "total_found": 0,
+            "synced_count": 0,
+            "skipped_count": 0,
+            "current_month": "",
+            "last_finished_at": None,
+            "error": None,
+        }
+        self._history_task: Optional[asyncio.Task] = None
+
+    def get_active_adapter_name(self) -> str:
+        return str(get_setting("active_adapter", "nio_app"))
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self._task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+    async def _loop(self) -> None:
+        # 启动后稍等 1 秒即执行首次采集
+        await asyncio.sleep(1.0)
+        while self._running:
+            adapter_name = self.get_active_adapter_name()
+            if adapter_name != "webhook":
+                try:
+                    await self.poll_once()
+                except Exception as e:
+                    logger.warning("Background poll error: %s", e)
+
+            active_sec = int(get_setting("poll_interval_active_sec", 20) or 20)
+            idle_sec = int(get_setting("poll_interval_idle_sec", 180) or 180)
+            sleep_sec = active_sec if self.last_state in ("driving", "charging", "swapping") else idle_sec
+            await asyncio.sleep(max(5, sleep_sec))
+
+    async def poll_once(self) -> dict[str, Any]:
+        adapter_name = self.get_active_adapter_name()
+        if adapter_name == "nio_app":
+            adapter = NioAppAdapter()
+        elif adapter_name == "http_generic":
+            adapter = GenericHTTPAdapter()
+        elif adapter_name == "simulator":
+            adapter = self.simulator
+        else:
+            return {"ok": False, "error": "当前为 Webhook 被动上报模式，无需主动拉取"}
+
+        try:
+            telemetry = await adapter.fetch()
+            # 电池版本识别：车端 SOC + 表显续航 → 满电 CLTC 续航 → 判定 75 / 100 kWh 版本
+            # 充电时表显续航可能含充电预估，线性关系不成立，跳过
+            if adapter_name == "nio_app" and not telemetry.is_charging:
+                self._detect_battery_pack(telemetry.soc, telemetry.est_range_km)
+            res = await self.state_machine.process(telemetry, emit_notifications=True)
+            if hasattr(adapter, "fetch_vehicle_profile"):
+                profile = await adapter.fetch_vehicle_profile()
+                if profile:
+                    # 陪伴天数
+                    if profile.get("days") is not None:
+                        basic = get_setting("nio_basic_stats", {}) or {}
+                        basic.update({"days": profile.get("days"), "auth_days": profile.get("auth_days", 0)})
+                        self.basic_stats = basic
+                        set_setting("nio_basic_stats", basic)
+                    # 车型身份：昵称/车型/图片/选配 → vehicle_profile 设置
+                    car_profile = {
+                        "nick_name": profile.get("nick_name"),
+                        "display_name": profile.get("display_name"),
+                        "car_model_desc": profile.get("car_model_desc"),
+                        "model_type": profile.get("model_type"),
+                        "model_series": profile.get("model_series"),
+                        "platform": profile.get("platform"),
+                        "model_type_year": profile.get("model_type_year"),
+                        "color": profile.get("color"),
+                        "hubs_style": profile.get("hubs_style"),
+                        "image": profile.get("image"),
+                        "option_list": profile.get("option_list"),
+                        "days": profile.get("days"),
+                        "auth_days": profile.get("auth_days", 0),
+                    }
+                    set_setting("vehicle_profile", car_profile)
+                    # 若用户未手动设置 vehicle_name，用昵称/显示名自动填充
+                    if not get_setting("vehicle_name_user_set", False):
+                        auto_name = profile.get("nick_name") or profile.get("display_name") or profile.get("car_model_desc")
+                        if auto_name:
+                            set_setting("vehicle_name", auto_name)
+            self.last_poll_at = datetime.now().isoformat(timespec="seconds")
+            self.last_error = None
+            self.last_state = telemetry.state
+
+            # 如果支持官方最新行程同步（如 nio_app 的无 sign 行程网关），顺手同步去重入库
+            if hasattr(adapter, "fetch_latest_journey"):
+                journey_data = await adapter.fetch_latest_journey()
+                if journey_data:
+                    await self._sync_official_journey(journey_data, adapter)
+
+            return {"ok": True, "adapter": adapter_name, "telemetry": telemetry.model_dump(), "result": res}
+        except NioTokenExpiredError as e:
+            self.last_error = str(e)
+            now = datetime.now()
+            if (
+                self._last_token_alert_at is None
+                or (now - self._last_token_alert_at).total_seconds() >= 6 * 3600
+            ):
+                self._last_token_alert_at = now
+                cfg = get_setting("notify_config", {}) or {}
+                if cfg.get("notify_token_expired", True):
+                    await send_notification(
+                        "token_expired",
+                        "🔑 NIO Mate Token 已过期",
+                        f"{e}\n请在手机用 Stream 重新抓取一次蔚来 App 的 status 请求并在设置页更新。",
+                    )
+            return {"ok": False, "adapter": adapter_name, "error": str(e), "token_expired": True}
+        except Exception as e:
+            self.last_error = str(e)
+            return {"ok": False, "adapter": adapter_name, "error": str(e)}
+
+    async def ingest_telemetry(self, telemetry: VehicleTelemetry) -> dict[str, Any]:
+        self.webhook.push(telemetry)
+        res = await self.state_machine.process(telemetry, emit_notifications=True)
+        self.last_poll_at = datetime.now().isoformat(timespec="seconds")
+        self.last_error = None
+        self.last_state = telemetry.state
+        return {"ok": True, "result": res}
+
+    async def _sync_official_journey(self, data: dict[str, Any], adapter: Optional[Any] = None) -> None:
+        basic = data.get("basic_data")
+        if isinstance(basic, dict):
+            self.basic_stats = basic
+            set_setting("nio_basic_stats", basic)
+
+        j = data.get("journey")
+        if not isinstance(j, dict):
+            return
+        ext_id = str(j.get("trip_id") or j.get("journey_id") or "").strip()
+        if not ext_id:
+            return
+        detail = None
+        if adapter and hasattr(adapter, "fetch_journey_detail"):
+            detail = await adapter.fetch_journey_detail(ext_id)
+        self._upsert_journey_record(detail or j)
+
+    def _calibrate_battery_capacity(self, trip: dict[str, Any]) -> Optional[float]:
+        """用官方行程数据校准电池可用容量，并持久化到设置。
+
+        官方行程的 start_dump_energy / end_dump_energy 是电池剩余的可用能量（kWh），
+        与同期 SOC 严格线性：可用容量 = dump_energy ÷ (soc/100)。
+
+        标称容量（如 100 kWh）会系统性高估约 6%，用它反推的能耗与功率都会偏高。
+        这里只写实测值 battery_capacity_measured_kwh，不再覆盖标称容量
+        （标称容量代表电池版本设计值，与实测可用容量是两个不同的量）。
+        生效容量的优先级由 resolve_battery_capacity 统一裁决。
+        """
+        capacity = estimate_battery_capacity_from_trip(trip)
+        if capacity is None:
+            return None
+        measured = get_setting("battery_capacity_measured_kwh", None)
+        # 已有实测值且与新值接近（±2%）→ 不更新，避免抖动
+        if measured is not None:
+            try:
+                if abs(float(measured) - capacity) / capacity <= 0.02:
+                    return float(measured)
+            except (TypeError, ValueError):
+                pass
+        set_setting("battery_capacity_measured_kwh", capacity)
+        return capacity
+
+    def _detect_battery_pack(self, soc: float, remaining_range_km: float) -> Optional[str]:
+        """根据车端 SOC + 表显续航 + 车型识别电池版本。
+
+        满电 CLTC 续航 = remaining_range ÷ (soc/100)，不同车型/版本续航不同。
+        用户手动指定过版本时不覆盖。
+        """
+        if get_setting("battery_pack_user_set", False):
+            return None
+        # 从 vehicle_profile 获取车型用于过滤候选电池包
+        profile = get_setting("vehicle_profile", {}) or {}
+        model_type = str(profile.get("model_type") or profile.get("car_model_desc") or "")
+        pack = detect_pack(soc, remaining_range_km, model_type=model_type)
+        if pack is None:
+            return None
+        if get_setting("battery_pack_detected", None) != pack:
+            set_setting("battery_pack_detected", pack)
+        apply_pack(pack)
+        return pack
+
+    def _upsert_journey_record(self, j: dict[str, Any]) -> bool:
+        """将官方行程（摘要或含逐秒 track 的详情）幂等写入 trips & trip_points，返回是否新写入或补全"""
+        ext_id = str(j.get("trip_id") or j.get("journey_id") or "").strip()
+        if not ext_id:
+            return False
+
+        start_ts = int(j.get("start_time") or 0)
+        end_ts = int(j.get("end_time") or 0)
+        if not start_ts or not end_ts:
+            return False
+
+        started_at = datetime.fromtimestamp(start_ts).isoformat(timespec="seconds")
+        ended_at = datetime.fromtimestamp(end_ts).isoformat(timespec="seconds")
+        dist = float(j.get("trip_odometer") or j.get("distance") or 0.0)
+        dur = float(j.get("journey_duration_by_minutes") or max(1.0, (end_ts - start_ts) / 60.0))
+        avg_spd = float(j.get("avg_speed") or 0.0)
+        max_spd = float(j.get("max_speed") or 0.0)
+        r_acc = int(j.get("rapid_acceleration") or 0)
+        r_dec = int(j.get("rapid_deceleration") or 0)
+        r_swv = int(j.get("rapid_swerve") or 0)
+
+        start_soc = float(j.get("start_soc") or 0.0)
+        end_soc = float(j["end_soc"]) if j.get("end_soc") is not None else None
+        start_range = float(j.get("start_remaining_range") or 0.0)
+        end_range = float(j["end_remaining_range"]) if j.get("end_remaining_range") is not None else None
+        energy_used = float(j.get("trip_eng") or 0.0)
+        consumption = float(j.get("trip_average_drive_consum") or 0.0)
+        if consumption <= 0 and dist >= 0.3 and energy_used > 0:
+            consumption = round(energy_used / dist * 100.0, 1)
+
+        # 电池可用容量校准：官方行程的 dump_energy 与 SOC 严格对应，
+        # 可反推真实可用容量（实测比标称值低约 6%），后续所有功率/能耗估算都用它
+        self._calibrate_battery_capacity(j)
+
+        dri_pct = j.get("dri_eng_pct")
+        reg_pct = j.get("reg_eng_pct")
+        hv_pct = j.get("hv_ass_eng_pct")
+        lv_pct = j.get("lv_ass_eng_pct")
+        evaluation = str(j.get("evaluation") or "")
+
+        s_loc = j.get("start_location") or {}
+        e_loc = j.get("end_location") or {}
+        s_addr = s_loc.get("poi") or s_loc.get("address") or "起点"
+        e_addr = e_loc.get("poi") or e_loc.get("address") or "终点"
+        s_lat = float(s_loc.get("poi_latitude") or 31.2304)
+        s_lng = float(s_loc.get("poi_longitude") or 121.4737)
+        e_lat = float(e_loc.get("poi_latitude") or 31.2304)
+        e_lng = float(e_loc.get("poi_longitude") or 121.4737)
+
+        raw_track = j.get("track") if isinstance(j.get("track"), list) else []
+
+        with get_db() as conn:
+            exists = conn.execute(
+                "SELECT id, energy_used_kwh FROM trips WHERE external_trip_id = ?", (ext_id,)
+            ).fetchone()
+
+            if exists:
+                tid = exists["id"]
+                pt_cnt = conn.execute("SELECT COUNT(*) AS c FROM trip_points WHERE trip_id = ?", (tid,)).fetchone()["c"]
+                # 如果已存在且已有完整轨迹和能耗，则跳过
+                if pt_cnt > 5 and (exists["energy_used_kwh"] or 0) > 0:
+                    return False
+                conn.execute(
+                    """
+                    UPDATE trips SET
+                        start_soc = CASE WHEN ? > 0 THEN ? ELSE start_soc END,
+                        end_soc = COALESCE(?, end_soc),
+                        start_range_km = CASE WHEN ? > 0 THEN ? ELSE start_range_km END,
+                        end_range_km = COALESCE(?, end_range_km),
+                        distance_km = ?, duration_min = ?,
+                        energy_used_kwh = CASE WHEN ? > 0 THEN ? ELSE energy_used_kwh END,
+                        consumption_kwh_per_100km = CASE WHEN ? > 0 THEN ? ELSE consumption_kwh_per_100km END,
+                        avg_speed_kmh = ?, max_speed_kmh = ?,
+                        rapid_accel = ?, rapid_decel = ?, rapid_swerve = ?,
+                        dri_eng_pct = COALESCE(?, dri_eng_pct),
+                        reg_eng_pct = COALESCE(?, reg_eng_pct),
+                        hv_ass_eng_pct = COALESCE(?, hv_ass_eng_pct),
+                        lv_ass_eng_pct = COALESCE(?, lv_ass_eng_pct),
+                        evaluation = CASE WHEN ? != '' THEN ? ELSE evaluation END,
+                        start_address = ?, end_address = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        start_soc, start_soc, end_soc,
+                        start_range, start_range, end_range,
+                        round(dist, 2), round(dur, 1),
+                        round(energy_used, 2), round(energy_used, 2),
+                        round(consumption, 2), round(consumption, 2),
+                        round(avg_spd, 1), round(max_spd, 1),
+                        r_acc, r_dec, r_swv,
+                        dri_pct, reg_pct, hv_pct, lv_pct,
+                        evaluation, evaluation,
+                        s_addr, e_addr, tid,
+                    ),
+                )
+                if raw_track and pt_cnt <= 5:
+                    conn.execute("DELETE FROM trip_points WHERE trip_id = ?", (tid,))
+                    self._insert_sampled_track(conn, tid, raw_track, start_soc, end_soc)
+                return True
+
+            cur = conn.execute(
+                """
+                INSERT INTO trips (
+                    external_trip_id, started_at, ended_at, status,
+                    start_soc, end_soc, start_range_km, end_range_km,
+                    distance_km, duration_min, energy_used_kwh, consumption_kwh_per_100km,
+                    avg_speed_kmh, max_speed_kmh,
+                    rapid_accel, rapid_decel, rapid_swerve,
+                    dri_eng_pct, reg_eng_pct, hv_ass_eng_pct, lv_ass_eng_pct, evaluation,
+                    start_lat, start_lng, end_lat, end_lng,
+                    start_address, end_address, notes
+                ) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '来自蔚来官方行程同步')
+                """,
+                (
+                    ext_id, started_at, ended_at,
+                    start_soc, end_soc, start_range, end_range,
+                    round(dist, 2), round(dur, 1), round(energy_used, 2), round(consumption, 2),
+                    round(avg_spd, 1), round(max_spd, 1),
+                    r_acc, r_dec, r_swv,
+                    dri_pct, reg_pct, hv_pct, lv_pct, evaluation,
+                    s_lat, s_lng, e_lat, e_lng, s_addr, e_addr,
+                ),
+            )
+            tid = cur.lastrowid
+            if raw_track:
+                self._insert_sampled_track(conn, tid, raw_track, start_soc, end_soc)
+            else:
+                conn.executemany(
+                    """
+                    INSERT INTO trip_points (trip_id, timestamp, latitude, longitude, speed_kmh, soc, power_kw)
+                    VALUES (?, ?, ?, ?, ?, ?, 0)
+                    """,
+                    [
+                        (tid, started_at, s_lat, s_lng, 0.0, start_soc),
+                        (tid, ended_at, e_lat, e_lng, 0.0, end_soc if end_soc is not None else start_soc),
+                    ],
+                )
+            return True
+
+    @staticmethod
+    def _insert_sampled_track(
+        conn: Any,
+        trip_id: int,
+        raw_track: list[dict[str, Any]],
+        start_soc: float,
+        end_soc: Optional[float],
+    ) -> None:
+        max_pts = 320
+        n = len(raw_track)
+        if n <= max_pts:
+            sampled = raw_track
+        else:
+            step = (n - 1) / (max_pts - 1)
+            indices = sorted({int(round(i * step)) for i in range(max_pts)})
+            sampled = [raw_track[i] for i in indices]
+
+        s_soc = start_soc
+        e_soc = end_soc if end_soc is not None else start_soc
+        m = max(1, len(sampled) - 1)
+        rows = []
+        for idx, pt in enumerate(sampled):
+            ts = int(pt.get("timestamp") or 0)
+            lat = pt.get("latitude")
+            lng = pt.get("longitude")
+            if not ts or lat is None or lng is None:
+                continue
+            ratio = idx / m
+            interp_soc = round(s_soc + (e_soc - s_soc) * ratio, 1)
+            spd = round(float(pt.get("speed") or 0.0), 1)
+            rows.append((
+                trip_id,
+                datetime.fromtimestamp(ts).isoformat(timespec="seconds"),
+                float(lat),
+                float(lng),
+                spd,
+                interp_soc,
+            ))
+        if rows:
+            conn.executemany(
+                """
+                INSERT INTO trip_points (trip_id, timestamp, latitude, longitude, speed_kmh, soc, power_kw)
+                VALUES (?, ?, ?, ?, ?, ?, 0)
+                """,
+                rows,
+            )
+
+    def start_history_sync(self, max_months: int = 24) -> dict[str, Any]:
+        if self.history_sync_state["running"]:
+            return {"ok": True, "message": "历史同步正在进行中", "state": self.history_sync_state}
+        self._history_task = asyncio.create_task(self.run_history_sync(max_months=max_months))
+        return {"ok": True, "message": "已启动全量历史行程同步任务", "state": self.history_sync_state}
+
+    async def run_history_sync(self, max_months: int = 24) -> dict[str, Any]:
+        self.history_sync_state.update({
+            "running": True,
+            "months_scanned": 0,
+            "total_found": 0,
+            "synced_count": 0,
+            "skipped_count": 0,
+            "current_month": datetime.now().strftime("%Y-%m"),
+            "error": None,
+        })
+        adapter = NioAppAdapter()
+        try:
+            month = datetime.now().strftime("%Y-%m")
+            visited: set[str] = set()
+            while month and month not in visited and self.history_sync_state["months_scanned"] < max_months:
+                visited.add(month)
+                self.history_sync_state["current_month"] = month
+                mdata = await adapter.fetch_month_journeys(month)
+                self.history_sync_state["months_scanned"] += 1
+                if not mdata:
+                    break
+                items = mdata.get("detail") or []
+                self.history_sync_state["total_found"] += len(items)
+
+                for item in items:
+                    jid = str(item.get("journey_id") or item.get("trip_id") or "").strip()
+                    if not jid:
+                        continue
+                    # 跳过已拥有完整轨迹和能耗的行程，避免重复请求
+                    with get_db() as conn:
+                        ex = conn.execute(
+                            "SELECT id, energy_used_kwh FROM trips WHERE external_trip_id = ?", (jid,)
+                        ).fetchone()
+                        if ex:
+                            pc = conn.execute("SELECT COUNT(*) AS c FROM trip_points WHERE trip_id = ?", (ex["id"],)).fetchone()["c"]
+                            if pc > 5 and (ex["energy_used_kwh"] or 0) > 0:
+                                self.history_sync_state["skipped_count"] += 1
+                                continue
+
+                    detail = await adapter.fetch_journey_detail(jid)
+                    updated = self._upsert_journey_record(detail or item)
+                    if updated:
+                        self.history_sync_state["synced_count"] += 1
+                    else:
+                        self.history_sync_state["skipped_count"] += 1
+                    await asyncio.sleep(0.12)
+
+                month = (mdata.get("last_month") or "").strip()
+
+            self.history_sync_state["last_finished_at"] = datetime.now().isoformat(timespec="seconds")
+        except Exception as e:
+            logger.exception("History journey sync failed")
+            self.history_sync_state["error"] = str(e)
+        finally:
+            self.history_sync_state["running"] = False
+        return self.history_sync_state
+
+
+collector = CollectorService()

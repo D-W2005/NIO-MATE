@@ -1,0 +1,39 @@
+services:
+  niomate:
+    image: ${NIOMATE_IMAGE:-niomate:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - NIOMATE_VERSION=${NIOMATE_VERSION:-0.0.0-dev}
+        - NIOMATE_BUILD_DATE=${NIOMATE_BUILD_DATE:-}
+        - NIOMATE_GIT_COMMIT=${NIOMATE_GIT_COMMIT:-}
+        - VITE_APP_VERSION=${NIOMATE_VERSION:-0.0.0-dev}
+    container_name: niomate
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      - TZ=Asia/Shanghai
+      - NIOMATE_DATA_DIR=/app/data
+      - NIOMATE_ADAPTER=nio_app
+      - NIOMATE_VEHICLE_NAME=我的蔚来
+      - NIOMATE_VERSION=${NIOMATE_VERSION:-0.0.0-dev}
+      - NIOMATE_BUILD_DATE=${NIOMATE_BUILD_DATE:-}
+      - NIOMATE_GIT_COMMIT=${NIOMATE_GIT_COMMIT:-}
+      # 电池版本：75（三元锂，CLTC 465 km）或 100（三元锂，CLTC 635 km）。
+      # 默认按 100 起手（ES8 已实测验证），连接真车后会自动依车端数据改写成实际版本。
+      - NIOMATE_BATTERY_PACK=100
+      - NIOMATE_BATTERY_KWH=100
+      - NIOMATE_CLTC_RANGE_KM=635
+      # 访问令牌：留空则首次启动自动生成随机强令牌，
+      # 并写入容器内 /app/data/access_token.txt（映射到宿主机 ./data/access_token.txt）。
+      # 想自己指定就填一个 >=16 位的随机串，例如：openssl rand -base64 32
+      - NIOMATE_ACCESS_TOKEN=${NIOMATE_ACCESS_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
