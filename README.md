@@ -63,11 +63,11 @@ NIO Mate 是一个面向蔚来车型的本地车联网数据记录与分析平�
 
 | 车况总览 | 行程轨迹与能耗拆解 |
 | :---: | :---: |
-| ![车况总览](Screenshot/Dashboard.png) | ![行程轨迹](Screenshots/Trips.png) |
+| ![车况总览](Screenshot/Dashboard.png) | ![行程轨迹](Screenshot/Trips.png) |
 
 | 电池健康 | 系统设置 |
 | :---: | :---: |
-| ![能耗分析](Screenshots/Battery.png) | ![系统设置](Screenshots/Settings.png) |
+| ![能耗分析](Screenshot/Battery.png) | ![系统设置](Screenshot/Settings.png) |
 
 ## 部署
 
