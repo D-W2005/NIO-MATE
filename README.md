@@ -1,6 +1,6 @@
 # NIO Mate
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-gray.svg)]
+![License: MIT](https://img.shields.io/badge/License-MIT-gray.svg)
 
 NIO Mate 是一个面向**蔚来汽车**的本地车联网数据记录与分析平台，用于保存和查看车况、行程、充电及换电数据。
 
