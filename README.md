@@ -1,5 +1,7 @@
 # NIO Mate
 
+[![License: MIT](https://img.shields.io/badge/License-MITNC--1.1-red.svg)]
+
 NIO Mate 是一个面向**蔚来汽车**的本地车联网数据记录与分析平台，用于保存和查看车况、行程、充电及换电数据。
 
 项目采用 FastAPI、SQLite（WAL）和 React，使用单容器部署，可运行在飞牛、群晖、威联通或其他 Docker 主机上。
