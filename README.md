@@ -78,10 +78,7 @@ NIO Mate 是一个面向**蔚来汽车**的本地车联网数据记录与分析�
 ```yaml
 services:
   niomate:
-    image: niomate:latest
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/d-w2005/niomate:latest
     container_name: niomate
     restart: unless-stopped
     ports:
@@ -90,13 +87,18 @@ services:
       - TZ=Asia/Shanghai
       - NIOMATE_DATA_DIR=/app/data
       - NIOMATE_ADAPTER=nio_app
-      - NIOMATE_VEHICLE_NAME=我的蔚来
+      - NIOMATE_VEHICLE_NAME=My_NIO
       - NIOMATE_BATTERY_PACK=100
       - NIOMATE_BATTERY_KWH=100
       - NIOMATE_CLTC_RANGE_KM=635
       - NIOMATE_ACCESS_TOKEN=${NIOMATE_ACCESS_TOKEN:-}
     volumes:
       - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 ```
 
 启动后访问 `http://<IP>:8090`。首次访问时，打开 NAS 上的 `./data/access_token.txt`，或通过 `docker logs niomate` 获取访问令牌并粘贴到浏览器中。
