@@ -1,14 +1,6 @@
 services:
   niomate:
-    image: ${NIOMATE_IMAGE:-niomate:latest}
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        - NIOMATE_VERSION=${NIOMATE_VERSION:-0.0.0-dev}
-        - NIOMATE_BUILD_DATE=${NIOMATE_BUILD_DATE:-}
-        - NIOMATE_GIT_COMMIT=${NIOMATE_GIT_COMMIT:-}
-        - VITE_APP_VERSION=${NIOMATE_VERSION:-0.0.0-dev}
+    image: ghcr.io/d-w2005/niomate:latest
     container_name: niomate
     restart: unless-stopped
     ports:
@@ -17,12 +9,7 @@ services:
       - TZ=Asia/Shanghai
       - NIOMATE_DATA_DIR=/app/data
       - NIOMATE_ADAPTER=nio_app
-      - NIOMATE_VEHICLE_NAME=我的蔚来
-      - NIOMATE_VERSION=${NIOMATE_VERSION:-0.0.0-dev}
-      - NIOMATE_BUILD_DATE=${NIOMATE_BUILD_DATE:-}
-      - NIOMATE_GIT_COMMIT=${NIOMATE_GIT_COMMIT:-}
-      # 电池版本：75（三元锂，CLTC 465 km）或 100（三元锂，CLTC 635 km）。
-      # 默认按 100 起手（ES8 已实测验证），连接真车后会自动依车端数据改写成实际版本。
+      - NIOMATE_VEHICLE_NAME=My_NIO
       - NIOMATE_BATTERY_PACK=100
       - NIOMATE_BATTERY_KWH=100
       - NIOMATE_CLTC_RANGE_KM=635
